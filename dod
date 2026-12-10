@@ -1,0 +1,95 @@
+# Definition of Done : contribuer au projet
+
+Version 1 · 10 décembre 2026
+
+Ce dépôt déploie des addons sur nos clusters Kubernetes avec Sveltos. Les mêmes ClusterProfiles doivent tourner sur tous les nuages et environnements de Kubo. Une contribution est terminée quand tout ce qui suit est respecté.
+
+## Règles Git
+
+- Pas de push direct sur `main` : tout passe par une MR.
+- Une MR traite un seul sujet, depuis une branche à jour.
+- Branches : `type/ticket-description-courte`, par exemple `feat/123-ajout-cert-manager`.
+- Commits et titres de MR : Conventional Commits, par exemple `feat(cert-manager): ajoute le ClusterProfile`.
+- Aucun secret en clair dans le dépôt (mot de passe, token, clé, kubeconfig).
+
+## Emplacement des ClusterProfiles
+
+Tout ClusterProfile va dans `addons/clusterprofile/<environnement>/<nuage>/<scope>/`.
+
+| Où doit-il s'installer ? | Scope |
+| --- | --- |
+| Zone globale et zones commanditaires | `common` |
+| Zone globale uniquement | `global` |
+| Zone locale du commanditaire uniquement | `local` |
+
+## Conception et nommage
+
+- Vise un ClusterProfile par composant fonctionnel, pas un ClusterProfile fourre-tout.
+- Le fichier s'appelle `<composant>-v<version du chart Helm>.yaml`, et `metadata.name` reprend `<composant>-v<version>`.
+- Exception : le ClusterProfile ne déploie ni chart Helm ni version précise d'un composant.
+- Le fichier commence par un commentaire qui décrit le ClusterProfile et ce qu'il déploie.
+
+## Labels Sveltos
+
+| Type de ClusterProfile | Label |
+| --- | --- |
+| Administration | `addons/<composant>` |
+| Opérateur du catalogue | `subs/<opérateur>` |
+
+## Manifestes GitOps
+
+Les manifestes déployés via un GitRepository vont dans `gitops/<environnement>/<nuage>/<composant>/`. De préférence :
+
+- `installation/` pour les prérequis : namespaces, secrets, NetworkPolicies, etc.
+- `configuration/` pour ce qui s'applique après le déploiement du composant.
+
+Un composant ne référence **jamais** le chemin GitOps d'un autre. On doit pouvoir retrouver d'un coup d'œil tout ce qu'un ClusterProfile déploie.
+
+## Portabilité et sécurité
+
+- Aucune URL propre à une zone ou à un environnement, ni dans les manifestes ni dans les values : tout est variabilisé.
+- En production, la vérification TLS vers la registry n'est jamais désactivée (pas de `insecureSkipTLSVerify: true`).
+
+## Tests
+
+- Teste chaque ClusterProfile sur une plateforme identique à la production avant de le soumettre.
+- Pour une montée de version, pars de la version en place. Le ClusterProfile change de nom : vérifie que le retrait de l'ancien ne désinstalle pas le composant ([comportement par défaut de Sveltos](https://projectsveltos.github.io/sveltos/main/addons/clusterprofile)).
+- Pour tester la partie GitOps, tu peux créer ton GitRepository dans `addons/sources/gitrepo.yaml`, pointé sur ta branche de test.
+- Après validation, repasse sur le GitRepository de production **avant le merge**.
+- Indique en commentaire de la MR où tu as testé, pour que le validateur puisse vérifier.
+
+## Documentation
+
+Tout nouveau ClusterProfile est ajouté au `addons/clusterprofile/Readme.md`, avec ce qu'il déploie et son label Sveltos.
+
+## Labels de MR
+
+| Label | Quand le poser |
+| --- | --- |
+| `en cours` | Dès l'ouverture de la MR et tant que la branche n'est pas validée |
+| `prêt à merger` | Travail terminé et branche validée |
+
+La branche est validée quand le pipeline est vert, qu'un autre contributeur a approuvé, que les discussions sont résolues et qu'il n'y a pas de conflit. Un nouveau commit repasse la MR en `en cours`.
+
+## Checklist à coller dans la MR
+
+```markdown
+## Quoi et pourquoi
+
+## Testé où et comment
+
+## Checklist
+- [ ] Bon répertoire : common, global ou local
+- [ ] Un composant par ClusterProfile
+- [ ] Fichier et metadata.name : <composant>-v<version> (ou exception justifiée)
+- [ ] Description en tête de fichier
+- [ ] Label Sveltos addons/ ou subs/
+- [ ] Manifestes dans le chemin GitOps du composant uniquement
+- [ ] Aucune URL en dur, aucun secret en clair
+- [ ] TLS vérifié vers la registry en production
+- [ ] Testé sur une plateforme identique à la production
+- [ ] Montée de version testée, sans désinstallation
+- [ ] GitRepository de production rétabli
+- [ ] Readme.md à jour
+- [ ] Pipeline vert, relecture approuvée, aucun conflit
+```
