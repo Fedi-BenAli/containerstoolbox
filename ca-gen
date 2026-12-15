@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+#
+# Génère une CA intermédiaire signée par la root CA *******,
+# contrainte (name constraints) au seul domaine de la plateforme.
+#
+# Usage : ./gen-intermediate-ca.sh -c <commanditaire> -e <environnement> -i <id-plateforme>
+# Ex.   : ./gen-intermediate-ca.sh -c inneer -e dev -i 11
+#
+# Si la clé de la root CA est chiffrée, exporter ROOT_CA_KEY_PASS avant l'appel.
+
+set -euo pipefail
+umask 077
+
+###############################################################################
+# Configuration
+###############################################################################
+ROOT_CA_CERT="/chemin/vers/root-ca-cert.pem"
+ROOT_CA_KEY="/chemin/vers/root-ca-key.pem"
+BASE_DOMAIN="****"
+OUTPUT_DIR="./out"
+
+KEY_BITS=4096            # taille de la clé RSA de la CA intermédiaire
+VALIDITY_DAYS=1825       # 5 ans
+DIGEST="sha384"
+PROD_ENVS="prod production"   # environnements sans préfixe dans le CN
+
+DN_C="FR"
+DN_ST="Ile-de-France"
+DN_O="****"
+
+###############################################################################
+# Arguments
+###############################################################################
+usage() {
+  echo "Usage : $0 -c <commanditaire> -e <environnement> -i <id-plateforme>" >&2
+  exit 1
+}
+
+CLIENT="" ENVIRONMENT="" PLATFORM_ID=""
+while getopts "c:e:i:h" opt; do
+  case "$opt" in
+    c) CLIENT="$OPTARG" ;;
+    e) ENVIRONMENT="$OPTARG" ;;
+    i) PLATFORM_ID="$OPTARG" ;;
+    *) usage ;;
+  esac
+done
+[[ -n "$CLIENT" && -n "$ENVIRONMENT" && -n "$PLATFORM_ID" ]] || usage
+
+CLIENT="${CLIENT,,}"
+ENVIRONMENT="${ENVIRONMENT,,}"
+
+[[ "$CLIENT" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+  || { echo "Commanditaire invalide (a-z, 0-9, tiret au milieu uniquement)" >&2; exit 1; }
+[[ "$ENVIRONMENT" =~ ^[a-z0-9]+$ ]] \
+  || { echo "Environnement invalide (a-z, 0-9 uniquement)" >&2; exit 1; }
+[[ "$PLATFORM_ID" =~ ^[0-9]+$ ]] \
+  || { echo "L'id de plateforme doit être numérique" >&2; exit 1; }
+
+[[ -r "$ROOT_CA_CERT" ]] || { echo "Root CA introuvable : $ROOT_CA_CERT" >&2; exit 1; }
+[[ -r "$ROOT_CA_KEY"  ]] || { echo "Clé root CA introuvable : $ROOT_CA_KEY" >&2; exit 1; }
+
+###############################################################################
+# Calcul du CN et des noms de fichiers
+###############################################################################
+IS_PROD=false
+for e in $PROD_ENVS; do
+  [[ "$ENVIRONMENT" == "$e" ]] && IS_PROD=true
+done
+
+if $IS_PROD; then
+  CN="${CLIENT}${PLATFORM_ID}.${BASE_DOMAIN}"
+else
+  CN="${ENVIRONMENT}.${CLIENT}${PLATFORM_ID}.${BASE_DOMAIN}"
+fi
+
+PREFIX="${CLIENT}-${ENVIRONMENT}-nuage${PLATFORM_ID}"
+KEY_FILE="${OUTPUT_DIR}/${PREFIX}-ca-key.pem"
+CERT_FILE="${OUTPUT_DIR}/${PREFIX}-ca-cert.pem"
+
+mkdir -p "$OUTPUT_DIR"
+for f in "$KEY_FILE" "$CERT_FILE"; do
+  [[ ! -e "$f" ]] || { echo "Le fichier existe déjà, abandon : $f" >&2; exit 1; }
+done
+
+###############################################################################
+# Génération
+###############################################################################
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+CSR_FILE="${TMP_DIR}/ca.csr"
+CNF_FILE="${TMP_DIR}/ca.cnf"
+
+cat > "$CNF_FILE" <<EOF
+[ req ]
+default_md         = ${DIGEST}
+distinguished_name = req_distinguished_name
+prompt             = no
+
+[ req_distinguished_name ]
+C  = ${DN_C}
+ST = ${DN_ST}
+O  = ${DN_O}
+CN = ${CN}
+
+[ v3_intermediate_ca ]
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+basicConstraints       = critical, CA:TRUE, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+nameConstraints        = critical, @name_constraints
+
+[ name_constraints ]
+permitted;DNS.0 = ${CN}
+EOF
+
+echo ">> Génération de la clé privée (RSA ${KEY_BITS})"
+openssl genrsa -out "$KEY_FILE" "$KEY_BITS" 2>/dev/null
+chmod 600 "$KEY_FILE"
+
+echo ">> Génération de la CSR (CN=${CN})"
+openssl req -new -config "$CNF_FILE" -key "$KEY_FILE" -out "$CSR_FILE"
+
+# Numéro de série aléatoire, positif (premier quartet entre 1 et 7)
+SERIAL="0x$(printf '%x' $((RANDOM % 7 + 1)))$(openssl rand -hex 15)"
+
+PASSIN=()
+[[ -n "${ROOT_CA_KEY_PASS:-}" ]] && PASSIN=(-passin env:ROOT_CA_KEY_PASS)
+
+echo ">> Signature par la root CA"
+openssl x509 -req \
+  -in "$CSR_FILE" \
+  -CA "$ROOT_CA_CERT" \
+  -CAkey "$ROOT_CA_KEY" \
+  "${PASSIN[@]}" \
+  -set_serial "$SERIAL" \
+  -days "$VALIDITY_DAYS" \
+  -"$DIGEST" \
+  -extfile "$CNF_FILE" \
+  -extensions v3_intermediate_ca \
+  -out "$CERT_FILE"
+chmod 644 "$CERT_FILE"
+
+###############################################################################
+# Vérification
+###############################################################################
+echo ">> Vérification de la chaîne"
+openssl verify -CAfile "$ROOT_CA_CERT" "$CERT_FILE"
+
+echo
+echo "CA intermédiaire générée :"
+echo "  CN   : ${CN}"
+echo "  Clé  : ${KEY_FILE}"
+echo "  Cert : ${CERT_FILE}"
+openssl x509 -in "$CERT_FILE" -noout -subject -dates -ext basicConstraints,nameConstraints
